@@ -1,0 +1,944 @@
+\documentclass[remotesensing,article,submit,moreauthors,pdftex]{Definitions/mdpi}
+\firstpage{1}
+\makeatletter
+\setcounter{page}{\@firstpage}
+\makeatother
+\pubvolume{1}
+\issuenum{1}
+\articlenumber{0}
+\pubyear{2026}
+\copyrightyear{2026}
+\datereceived{ }
+\daterevised{ }
+\dateaccepted{ }
+\datepublished{ }
+\usepackage{adjustbox}
+
+\Title{Deteksi Gulma dan Tanaman Kedelai pada Citra Udara (UAV) Menggunakan YOLO26}
+
+\Author{Muhammad Yusuf Sintara \textsuperscript{1}, Rakyan Bhumi Nagari \textsuperscript{1}, Radhitya Kurnia Asmara \textsuperscript{1}, Ravly Bonus Ramdhani \textsuperscript{1} and Hesya Albi Prasya \textsuperscript{1,}*}
+\AuthorNames{Muhammad Yusuf Sintara, Rakyan Bhumi Nagari, Radhitya Kurnia Asmara, Ravly Bonus Ramdhani and Hesya Albi Prasya}
+\address[1]{%
+\textsuperscript{1} \quad Departemen Teknik Komputer, Fakultas Teknik, Universitas Diponegoro, Semarang 50275, Indonesia; yusufkerjasintara@gmail.com}
+\corres{Correspondence: yusufkerjasintara@gmail.com}
+\abstract{Laporan ini membahas implementasi model deteksi objek YOLO26 (varian nano dan small) untuk mengenali tanaman kedelai (Glycine max) dan delapan jenis gulma pada citra udara yang diambil dengan drone. Dataset Soybean 2021 Almalybak berisi citra beresolusi 4000 $\times$ 2250 piksel dari tiga tanggal pengambilan (19 Mei, 9 Juni, dan 23 Juni 2021) dengan 33.299 kotak anotasi pada 252 citra berlabel. Karena objek pada citra ini sangat kecil (median sisi kotak hanya 12,7 piksel bila citra diperkecil ke 640 piksel), pendekatan yang dipakai adalah pemotongan citra menjadi tile 640 $\times$ 640 pada resolusi asli dengan overlap 20\%. Hasilnya 8.578 tile untuk pelatihan, validasi, dan uji. Model utama dilatih selama 50 epoch dengan optimizer Adam, learning rate 0,001, dan batch 16. Pada data uji, YOLO26n mencapai mAP50 rata-rata (makro) 0,605 dan mAP50-95 makro 0,304. Bila ditimbang jumlah instans, nilainya 0,703 dan 0,350. Kelas kedelai sendiri terdeteksi sangat baik (AP50 0,959, dengan 94,1\% objek tertangkap pada IoU $\geq$ 0,5), sedangkan gulma yang berukuran kecil dan berpenampilan mirip tanaman pokok, terutama Convolvulus arvensis, masih menjadi kelemahan utama. Laporan ini juga menyajikan deteksi pada enam citra uji berukuran penuh dan pada video simulasi terbang drone 1280 $\times$ 720 berdurasi 18 detik. Sebagai pembanding, YOLO26s dilatih 100 epoch. Waktu latihnya 4,7 kali lebih lama. Pada split ujinya masing-masing, mAP50 makro YOLO26s hanya 0,505 dan mAP50-95 0,236, lebih rendah daripada YOLO26n (0,605 dan 0,304). Pada data validasi keduanya hampir setara (0,579 berbanding 0,567). Karena split uji kedua eksperimen berbeda, hasil ini dibaca sebagai indikasi, bukan bukti bahwa arsitektur YOLO26s lebih lemah. Untuk memastikan, kedua model dijalankan kembali pada test set yang identik (896 tile, 8 kelas). Pada test set yang sama, mAP50 makro YOLO26n 0,517 dan YOLO26s 0,505, sedangkan mAP50-95 makro hampir identik (0,267 berbanding 0,266). Jarak antara keduanya jauh lebih kecil daripada yang ditunjukkan eksperimen awal. Temuan ini mengonfirmasi bahwa sebagian besar perbedaan pada Subbab 7.3 berasal dari perbedaan split dan pipeline data, bukan dari kapasitas model semata.}
+\keyword{YOLO26; deteksi objek; citra UAV; gulma kedelai; tiling; mAP}
+
+\begin{document}
+\setlength{\emergencystretch}{3em}
+\sloppy
+
+\section{Pendahuluan}
+
+\subsection{Latar belakang}
+
+Pengendalian gulma merupakan salah satu pekerjaan paling mahal dalam budidaya kedelai. Penyemprotan herbisida secara menyeluruh boros dan berisiko mencemari lingkungan serta meninggalkan residu. Pendekatan \textit{precision} menuntut sistem yang mampu mengenali jenis gulma beserta lokasinya secara otomatis, sehingga penyemprotan dapat dilakukan hanya pada titik yang membutuhkan. Citra udara dari drone memungkinkan pemantauan area luas dalam waktu singkat. Tantangannya, objek tumbuhan hanya menempati puluhan piksel, penampilan antarkelas sangat mirip, dan kondisi pencahayaan berubah antarwaktu perekaman.
+
+Model deteksi objek satu tahap seperti keluarga YOLO banyak dipilih untuk kasus semacam ini karena kecepatannya memungkinkan pemrosesan \textit{near real-time} di \textit{edge device}. Versi terbaru, YOLO26, memperkenalkan sejumlah perubahan arsitektur dan resep pelatihan yang relevan untuk objek kecil, sehingga layak diuji pada data pertanian.
+
+\subsection{Tujuan}
+
+\begin{itemize}
+\raggedright
+\item Menjelaskan arsitektur YOLO26 dan keunggulannya dibandingkan versi YOLO sebelumnya.
+\item Menerapkan YOLO26 pada dataset citra UAV kedelai, mulai dari eksplorasi data, praproses, pelatihan, hingga evaluasi.
+\item Mengukur performa model dengan mAP, IoU, precision, dan recall per kelas.
+\item Menampilkan hasil deteksi pada gambar dan video, lalu menganalisis kendala yang muncul.
+\item Membandingkan YOLO26n dan YOLO26s dari sisi akurasi, waktu pelatihan, dan ukuran model.
+\end{itemize}
+
+\subsection{Ruang lingkup dan batasan}
+
+\begin{itemize}
+\raggedright
+\item Model utama adalah YOLO26n (pretrained COCO) melalui pustaka Ultralytics. YOLO26s dipakai sebagai pembanding.
+\item Pelatihan YOLO26n dijalankan pada GPU tunggal di lingkungan Kaggle selama 50 epoch. YOLO26s dilatih 100 epoch pada GPU RTX 3060.
+\item Eksperimen pembanding awal memakai pipeline data yang dibangun ulang sehingga split ujinya berbeda (Subbab 7.1). Perbandingan adil pada test set yang sama disajikan pada Subbab 7.6.
+\item Kelas yang dipakai sembilan dari dua belas kelas asli. Kelas Bed, Chenopodium album, dan Apera spica-venti dikeluarkan (alasannya di Subbab 4.4).
+\item Video uji dibuat dengan menggeser jendela 1280 $\times$ 720 di atas citra uji, bukan rekaman terbang drone yang sebenarnya.
+\end{itemize}
+
+\section{Tinjauan pustaka}
+
+\subsection{Perkembangan keluarga YOLO}
+
+YOLO (You Only Look Once) mengubah deteksi objek menjadi satu masalah regresi, satu jaringan memprediksi lokasi dan kelas objek dalam satu kali inferensi. Sejak versi pertama, arah perkembangannya konsisten, akurasi naik, biaya komputasi turun, dan alur deploy makin sederhana. Tabel 1 merangkum tonggak penting yang relevan dengan tugas ini.
+
+\begin{table}[!ht]
+\centering
+\caption{Tonggak perkembangan YOLO yang relevan\label{tab:1}}
+{\footnotesize
+\adjustbox{max width=\textwidth}{%
+\begin{tabular}{@{}p{0.13\textwidth}p{0.34\textwidth}p{0.30\textwidth}@{}}
+\toprule
+\textbf{Versi} & \textbf{Inovasi utama} & \textbf{Catatan untuk tugas ini} \\
+\midrule
+YOLOv5 & Backbone CSP, anchor-based head, alur pelatihan Ultralytics yang mudah & Populer di praktik, tetapi masih memakai NMS \\
+YOLOv8 & Anchor-free head, loss terpisah untuk klasifikasi dan regresi, mAP COCO 50-95 37,3 (n) & Acuan awal yang kuat, masih memakai NMS dan DFL \\
+YOLOv10 & Pelatihan end-to-end tanpa NMS (konsep one-to-one head) & Ide yang kemudian diadopsi YOLO26 \\
+YOLO11 & Penyempurnaan efisiensi backbone dan head, dukungan multi-task & Menggunakan DFL, inferensi CPU lebih lambat \\
+YOLO26 & Head end-to-end tanpa NMS, penghapusan DFL, progresif loss dan STAL untuk objek kecil & Model yang dipakai pada tugas ini \\
+\bottomrule
+\end{tabular}}
+}
+\end{table}
+
+Perubahan dari YOLOv5 ke YOLO26 dapat dibaca sebagai usaha mengurangi langkah tambahan saat deteksi. YOLOv5 dan YOLOv8 masih memakai NMS untuk membuang kotak ganda. YOLOv10 mulai menghapus langkah itu, dan YOLO26 melengkapinya dengan head satu-ke-satu. Arah ini membuat model lebih mudah dipasang pada perangkat dengan daya terbatas.
+
+\subsection{Arsitektur YOLO26}
+
+YOLO26 diperkenalkan Ultralytics pada awal 2026 sebagai keluarga model real-time yang menekankan kemudahan deployment (Ultralytics, 2026a). Empat perubahan besar yang membedakannya dari YOLO11 adalah sebagai berikut.
+
+a. Inferensi end-to-end tanpa NMS.
+
+YOLO26 memiliki dua \textit{head}, \textit{one-to-many} untuk pelatihan dan \textit{one-to-one} yang menghasilkan satu prediksi per objek. Dengan parameter \texttt{nms=False}, \textit{head one-to-one} dipakai saat inferensi sehingga langkah \textit{non-maximum suppression} (NMS) dapat dilewati. Dampaknya, latensi lebih stabil dan logika penerapan lebih sederhana, yang penting untuk \textit{edge device}.
+
+b. Regresi tanpa DFL.
+
+Distribution Focal Loss (DFL) yang dipakai YOLOv8 dan YOLO11 dihapus. Dengan reg\_max = 1, kepala deteksi langsung meregresikan koordinat kotak tanpa operasi softmax, sehingga graf model lebih ringan dan lebih mudah diekspor ke ONNX atau CoreML. Pada varian nano, Ultralytics melaporkan inferensi CPU hingga 43\% lebih cepat dibanding YOLO11n.
+
+c. Resep pelatihan baru, MuSGD, ProgLoss, dan STAL.
+
+MuSGD adalah \textit{optimizer} hibrida antara SGD dan Muon yang diadaptasi dari praktik pelatihan \textit{Large Language Model} (LLM). Tujuannya menstabilkan konvergensi. \textit{Progressive Loss} (ProgLoss) menggeser fokus supervisi ke \textit{head} yang benar-benar dipakai saat inferensi, sedangkan STAL (\textit{Small-Target-Aware Label Assignment}) menjamin objek kecil tetap mendapat sampel positif. Kombinasi ini secara khusus relevan untuk citra udara yang penuh objek kecil.
+
+d. Model satu keluarga, banyak tugas.
+
+YOLO26 tersedia dalam ukuran n, s, m, l, dan x untuk tugas deteksi, segmentasi, klasifikasi, pose, dan deteksi berorientasi. Pada COCO, YOLO26n mencapai mAP 50-95 40,9 dengan 2,4 juta parameter dan latensi 1,7 ms pada T4 TensorRT, lebih baik dibanding YOLOv8n (37,3) dengan parameter lebih sedikit.
+
+Empat alasan YOLO26 cocok untuk tugas ini, inferensi tanpa NMS menyederhanakan pipeline, penghapusan DFL membuat head lebih ringan dan kompatibel dengan perangkat berdaya rendah, STAL membantu objek kecil, dan varian nano memberi kompromi paling seimbang antara akurasi dan biaya komputasi.
+
+\subsection{Deteksi objek kecil dan strategi tiling}
+
+Detektor objek bekerja pada resolusi tertentu (umumnya 640 piksel). Bila citra 4000 $\times$ 2250 diperkecil ke 640, objek yang semula berukuran 70 piksel menyusut menjadi sekitar 11 piksel, di bawah ambang yang dapat dikenali detektor. Tiling menjawab masalah ini dengan memotong citra pada skala asli, menjalankan deteksi per potongan, lalu menggabungkan hasilnya. \textit{Overlap} antartile diperlukan agar objek di perbatasan tidak terpotong. Penggabungan dilakukan dengan NMS lintas tile.
+
+Contohnya, gulma berukuran 70 piksel pada citra asli hanya menjadi sekitar 11 piksel setelah citra diperkecil ke 640. Pada ukuran itu, bentuk daun dan batang hampir hilang. Dengan memotong citra menjadi tile 640, objek tetap tampil pada ukuran aslinya, sehingga jaringan punya cukup piksel untuk membedakan kelas.
+
+\subsection{Metrik evaluasi}
+
+Empat metrik dipakai untuk menilai hasil deteksi. Intersection over Union (IoU) mengukur seberapa besar kotak prediksi bertumpang tindih dengan \textit{ground-truth bounding box}. Nilai 1 berarti kedua kotak sama persis, sedangkan nilai 0 berarti tidak bertumpang tindih. Sebuah deteksi dianggap benar bila IoU minimal 0,5 dan kelasnya sesuai.
+
+Precision menjawab satu pertanyaan, dari semua kotak yang dibuat model, berapa bagian yang benar. \textit{Recall} menjawab pertanyaan sebaliknya, dari semua objek yang seharusnya ditemukan, berapa bagian yang berhasil ditemukan. Sebagai gambaran, bila model membuat 100 kotak dan 65 di antaranya benar, precision-nya 0,65. Bila di lahan ada 100 gulma dan 55 berhasil ditemukan, \textit{recall}-nya 0,55. Precision tinggi saja belum cukup karena model bisa terlalu sedikit membuat kotak. \textit{Recall} tinggi saja juga belum cukup karena model bisa membuat kotak di banyak tempat.
+
+Average Precision (AP) merangkum precision dan \textit{recall} pada berbagai ambang kepercayaan, lalu dinyatakan pada skala 0 sampai 1. AP50 memakai ambang IoU 0,5. AP50-95 memakai rata-rata ambang 0,50 sampai 0,95, sehingga menuntut kotak yang lebih pas. mAP adalah rata-rata AP antarkelas. Nilai 0,605 bukan berarti 60,5\% objek benar, melainkan ringkasan kualitas deteksi yang berada sedikit di atas separuh jalan menuju nilai sempurna. Rata-rata makro memberi bobot sama pada setiap kelas, sedangkan rata-rata tertimbang instans mengikuti banyaknya objek sehingga kelas besar lebih berpengaruh.
+
+\section{Dataset dan analisis data (EDA)}
+
+\subsection{Deskripsi dataset}
+
+Dataset Soybean 2021 Almalybak berisi citra udara pertanian kedelai dengan anotasi kotak berformat YOLO (satu berkas teks per citra). Data terbagi dalam tiga folder menurut tanggal perekaman, soybean-1 (19 Mei), soybean-2 (9 Juni), dan soybean-3 (23 Juni 2021). Anotasi mencakup dua belas kelas. Selain Bed (petak tanam) dan Glycine max (kedelai), terdapat sepuluh jenis gulma. Di antaranya Amaranthus retroflexus, Convolvulus arvensis, Setaria glauca, Xanthium strumarium, Cirsium arvense, Echinochloa crusgalli, Hibiscus trionum, Abutilon theophrasti, Chenopodium album, dan Apera spica-venti.
+
+Tiga tanggal pengambilan mewakili kondisi tanaman yang berbeda. Tinggi tanaman, kerapatan tajuk, dan warna tanah berubah seiring waktu. Perbedaan ini berguna untuk menguji apakah model tetap bekerja pada penampilan yang berbeda, tetapi juga membuat data tidak seragam.
+
+\subsection{Statistik gambar dan anotasi}
+
+Seluruh citra beresolusi sama, 4000 $\times$ 2250 piksel (rasio 16:9). Pada tahap eksplorasi data, ditemukan 252 citra yang memiliki berkas \textit{label}, dengan total 33.299 kotak anotasi. Kepadatan objek sangat tinggi, rata-rata 132 kotak per citra, median 116, minimum 2, dan maksimum 527 kotak dalam satu citra. Luas kotak median hanya 5.160 piksel persegi (sekitar 0,06\% luas citra), sedangkan rasio aspek median $\approx$ 1,02 sehingga objek relatif persegi dan tidak memanjang.
+
+Angka 132 kotak per citra berarti satu citra memuat ratusan objek sekaligus. Luas kotak median hanya 0,06\% luas citra, sehingga sebagian besar objek menempati bagian kecil dari gambar. Model harus menemukan banyak objek kecil dalam satu kali proses, bukan satu atau dua objek besar.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=1.0\textwidth]{laporan_assets/eda_overlay.png}
+\caption{Contoh citra dengan overlay kotak anotasi dari ketiga tanggal pengambilan.\label{fig:1}}
+\end{figure}
+
+\subsection{Distribusi kelas}
+
+Tabel 2 memperlihatkan ketidakseimbangan kelas yang tajam. Glycine max mendominasi dengan 10.859 kotak (32,6\%), diikuti Amaranthus retroflexus (5.933), Echinochloa crusgalli (4.353), Setaria glauca (4.153), dan Hibiscus trionum (3.830). Di ujung lain, Abutilon theophrasti hanya memiliki 110 kotak, Chenopodium album 23 kotak, dan Apera spica-venti tidak muncul sama sekali. Komposisi antartanggal juga bergeser, Glycine max hampir seluruhnya berasal dari 19 Mei, sedangkan Echinochloa crusgalli tidak muncul pada tanggal tersebut.
+
+\begin{table}[!ht]
+\centering
+\caption{Jumlah kotak anotasi per kelas dan tanggal pengambilan\label{tab:2}}
+{\footnotesize
+\adjustbox{max width=\textwidth}{%
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+\textbf{ID} & \textbf{Kelas} & \textbf{19 Mei} & \textbf{9 Juni} & \textbf{23 Juni} & \textbf{Total} & \textbf{Porsi} & \textbf{Status} \\
+\midrule
+0 & Bed & 620 & 486 & 929 & 2.035 & 6,11\% & cukup \\
+1 & Glycine max & 10.349 & 320 & 190 & 10.859 & 32,61\% & cukup \\
+2 & Amaranthus retroflexus & 1.665 & 4.242 & 26 & 5.933 & 17,82\% & cukup \\
+3 & Convolvulus arvensis & 180 & 1.028 & 661 & 1.869 & 5,61\% & cukup \\
+4 & Setaria glauca & 285 & 195 & 1.999 & 2.479 & 7,45\% & cukup \\
+5 & Xanthium strumarium & 83 & 395 & 449 & 927 & 2,78\% & minoritas \\
+6 & Cirsium arvense & 22 & 66 & 214 & 302 & 0,91\% & langka \\
+7 & Echinochloa crusgalli & 428 & 3.256 & 1.469 & 5.153 & 15,48\% & cukup \\
+8 & Hibiscus trionum & 0 & 1.526 & 1.388 & 2.914 & 8,75\% & cukup \\
+11 & Abutilon theophrasti & 412 & 92 & 89 & 593 & 1,78\% & minoritas \\
+12 & Solanum nigrum & 0 & 0 & 335 & 335 & 1,01\% & minoritas \\
+\bottomrule
+\end{tabular}}
+}
+\tablefooter{Sumber: eda\_output/kelas\_per\_tanggal.csv.}
+\end{table}
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=0.85\textwidth]{laporan_assets/eda_kelas.png}
+\caption{Distribusi instans per kelas (skala log) dan komposisinya menurut tanggal.\label{fig:2}}
+\end{figure}
+
+Kelas yang jarang muncul secara otomatis lebih sulit dipelajari, dan pergeseran komposisi antartanggal membuat model mudah mengandalkan ciri yang sebenarnya tidak relevan. Karena itu, evaluasi pada tanggal yang tidak pernah dilihat model menjadi pembanding yang lebih jujur daripada \textit{split} acak.
+
+\subsection{Ukuran objek setelah resize}
+
+Model deteksi bekerja pada citra berukuran tetap, biasanya 640 piksel. Bila citra asli 4000 $\times$ 2250 diperkecil ke 640, objek yang semula 70 piksel menyusut menjadi sekitar 11 piksel. Pada ukuran itu bentuk daun dan batang hampir hilang. Tabel 3 dan Gambar 3 memperlihatkan seberapa kecil objek menjadi pada berbagai ukuran masukan.
+
+Angka 12,7 piksel berarti setengah objek berukuran di bawah 12,7 piksel dan setengahnya di atas. Ambang 16 piksel sering dipakai sebagai batas objek yang masih dapat dikenali. Pada imgsz 640, 67\% kotak berada di bawah ambang itu, sedangkan pada imgsz 1280 hanya 14,5\%. Artinya, tanpa pemotongan citra (tiling), sebagian besar gulma terlalu kecil untuk dikenali.
+
+\begin{table}[!ht]
+\centering
+\caption{Ukuran objek setelah citra diperkecil ke imgsz tertentu\label{tab:3}}
+{\small
+\adjustbox{max width=\textwidth}{%
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\textbf{imgsz} & \textbf{Median sisi kotak (px)} & \textbf{\% kotak < 8 px} & \textbf{\% kotak < 16 px} & \textbf{\% kotak < 32 px} \\
+\midrule
+640 & 12,7 & 14,5\% & 67,0\% & 87,7\% \\
+960 & 19,1 & 3,5\% & 34,3\% & 78,7\% \\
+1280 & 25,4 & 0,4\% & 14,5\% & 67,0\% \\
+\bottomrule
+\end{tabular}}
+}
+\tablefooter{Persentase dihitung terhadap seluruh kotak anotasi.}
+\end{table}
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=0.85\textwidth]{laporan_assets/ukuran_objek_per_kelas.png}
+\caption{Median ukuran objek per kelas pada imgsz 640 (piksel). Garis putus-putus menandai ambang 16 piksel.\label{fig:3}}
+\end{figure}
+
+Gambar 3 menunjukkan bahwa ukuran objek berbeda jauh antarkelas. Amaranthus retroflexus paling kecil (median 7,4 piksel), sedangkan Convolvulus arvensis paling besar (29,3 piksel). Kelas yang lebih kecil dari ambang 16 piksel akan lebih sulit dikenali, terutama Amaranthus retroflexus dan Glycine max. Karena itu satu nilai imgsz tidak optimal untuk semua kelas sekaligus.
+
+\subsection{Simulasi tiling}
+
+Simulasi pada Tabel 4 memotong citra 4000 $\times$ 2250 dengan \textit{overlap} 20\% pada beberapa ukuran tile. Tile 640 menghasilkan 40 potongan per citra (19.640 tile untuk seluruh dataset) dan hanya 6,17\% kotak yang lebih besar dari tile. Sebagian besar berasal dari kelas Bed yang berbentuk strip panjang. Tanpa kelas Bed, angka itu turun menjadi 0,06\%, sehingga tile 640 aman dipakai tanpa memotong objek gulma maupun kedelai.
+
+\begin{table}[!ht]
+\centering
+\caption{Simulasi jumlah tile dan risiko objek terpotong\label{tab:4}}
+{\footnotesize
+\adjustbox{max width=\textwidth}{%
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+\textbf{Tile} & \textbf{Overlap} & \textbf{Tile/citra} & \textbf{Total tile} & \textbf{\% kotak > tile} & \textbf{\% > tile/2} & \textbf{\% > tile (tanpa Bed)} \\
+\midrule
+640 & 20\% & 40 & 19.640 & 6,17\% & 7,43\% & 0,06\% \\
+800 & 20\% & 24 & 11.784 & 6,11\% & 6,61\% & 0,01\% \\
+1024 & 20\% & 15 & 7.365 & 6,08\% & 6,26\% & 0,01\% \\
+1280 & 20\% & 8 & 3.928 & 6,13\% & 6,13\% & 0,00\% \\
+\bottomrule
+\end{tabular}}
+}
+\tablefooter{Sumber: eda\_output/tiling\_simulation.csv. Kolom tanpa Bed hanya menghitung kelas gulma dan kedelai.}
+\end{table}
+
+Tanpa kelas Bed, hanya 0,06\% kotak yang lebih besar dari tile. Artinya hampir semua gulma dan tanaman kedelai muat di dalam tile 640. \textit{Overlap} 20\% memberi ruang bagi objek di perbatasan agar tetap terlihat utuh di salah satu tile.
+
+\subsection{Risiko kebocoran data}
+
+Drone mengambil gambar secara bersambung, sehingga dua foto berurutan sering memperlihatkan area yang hampir sama. Bila pembagian data latih dan data uji dilakukan acak per gambar, citra uji bisa memiliki kembaran hampir identik di data latih. Model lalu mendapat skor tinggi karena menghafal latar, bukan karena mengenali gulma. Inilah yang disebut kebocoran data.
+
+Untuk memeriksa risiko ini, dihitung kemiripan antara thumbnail citra uji dan citra latih memakai cosine similarity. Nilai 1 berarti hampir identik, nilai 0 berarti sangat berbeda. Gambar 4 membandingkan dua cara pembagian, acak 80/10/10 dan per tanggal.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=0.85\textwidth]{laporan_assets/eda_leakage.png}
+\caption{Sebaran kemiripan maksimum citra uji terhadap data latih pada dua cara pembagian.\label{fig:4}}
+\end{figure}
+
+Pada pembagian acak, median kemiripan 0,815, artinya citra uji rata-rata sangat mirip dengan data latih. Pada pembagian per tanggal, median turun menjadi 0,571. Selisih ini mengonfirmasi bahwa pembagian acak memang berisiko bocor. Karena itu, pembagian dilakukan per tanggal secara blok berurutan, bukan acak per gambar.
+
+\subsection{Keputusan praproses}
+
+Berdasarkan temuan pada Subbab 3.4 sampai 3.6, ditetapkan praproses berikut.
+
+\begin{itemize}
+\raggedright
+\item \textbf{\textit{Split} per tanggal secara blok berurutan.} Pembagian data dilakukan mengikuti urutan terbang \textit{drone} dengan zona \textit{buffer} di antara blok, bukan secara acak per gambar. Pembagian acak menghasilkan kemiripan median 0,815 antara citra uji dan latih, sehingga skor uji tidak mencerminkan kemampuan generalisasi model.
+\item \textbf{\textit{Tiling} 640 $\times$ 640 piksel pada resolusi asli.} Citra dipotong dengan \textit{overlap} 20\%. Pada \texttt{imgsz} 640, median sisi objek hanya 12,7 piksel dan 67\% kotak berada di bawah 16 piksel, sehingga tanpa \textit{tiling} sebagian besar gulma terlalu kecil untuk dikenali.
+\item \textbf{Penghapusan tiga kelas.} Kelas \textit{Bed}, \textit{Chenopodium album}, dan \textit{Apera spica-venti} dikeluarkan dari pelatihan karena tidak muncul atau sangat jarang pada citra yang digunakan, sehingga sampelnya tidak mencukupi untuk dipelajari.
+\item \textbf{Penggunaan citra berlabel saja.} Hanya citra yang memiliki berkas \textit{label} yang digunakan. Citra tanpa \textit{label} tidak diperlakukan sebagai contoh latar kosong karena anotasi tidak lengkap dan citra tersebut dapat berisi objek yang tidak tercatat.
+\end{itemize}
+
+\section{Metodologi}
+
+\subsection{Pemasangan gambar dan label}
+
+Nama berkas gambar dan label tidak selalu identik karena perbedaan kapitalisasi dan simbol, sehingga kunci pencocokan dinormalisasi (huruf kecil, tanpa karakter non-alfanumerik). Dari proses ini diperoleh 248 citra berlabel yang lengkap. Empat citra lain tidak ikut karena berada di zona buffer atau duplikat. Citra tanpa pasangan label dibuang, bukan diperlakukan sebagai negatif.
+
+Keputusan ini penting karena ketiadaan berkas \textit{label} belum tentu berarti gambar tidak berisi objek. Anotasinya bisa saja belum dibuat. Bila gambar seperti itu diperlakukan sebagai latar kosong, model akan belajar hal yang keliru.
+
+\subsection{Pembagian data}
+
+Setiap tanggal diurutkan berdasarkan nama berkas, yang mewakili urutan terbang. Urutan itu dibagi menjadi tiga blok, 80\% awal untuk latih, 10\% berikutnya untuk validasi, dan 10\% terakhir untuk uji. Satu citra di antara blok dibuang sebagai buffer. Zona buffer dibuang agar citra yang bertumpang tindih tidak jatuh ke dua split sekaligus. Hasilnya 248 citra, 198 latih, 25 validasi, dan 25 uji, dengan setiap tanggal terwakili di semua split.
+
+\begin{table}[!ht]
+\centering
+\caption{Jumlah citra per split dan tanggal\label{tab:5}}
+{\small
+\adjustbox{max width=\textwidth}{%
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\textbf{Folder (tanggal)} & \textbf{Latih} & \textbf{Validasi} & \textbf{Uji} & \textbf{Total} \\
+\midrule
+soybean-1 (19 Mei) & 78 & 10 & 10 & 98 \\
+soybean-2 (9 Juni) & 40 & 5 & 5 & 50 \\
+soybean-3 (23 Juni) & 80 & 10 & 10 & 100 \\
+Total & 198 & 25 & 25 & 248 \\
+\bottomrule
+\end{tabular}}
+}
+\end{table}
+
+Pembagian acak per gambar tidak dipakai karena citra yang berurutan mirip. Dengan blok berurutan, citra uji berasal dari bagian penerbangan yang tidak muncul di data latih. Skor uji karena itu lebih rendah, tetapi lebih jujur.
+
+\subsection{Tiling dan penulisan dataset}
+
+Proses pemotongan (tiling) dilakukan pada resolusi citra asli, sebelum citra di-resize ke 640 $\times$ 640 piksel. Untuk setiap \textit{tile}, anotasi \textit{bounding box} yang berada di dalamnya dikonversi ke sistem koordinat lokal tile. Kotak yang terpotong pada tepi tile tetap dipertahankan apabila bagian objek yang tampak masih memadai, yaitu minimal 25\% dari luas anotasi asli. Tile yang tidak memuat objek (\textit{tile} latar) hanya disimpan sebagian kecil sebagai contoh negatif, sehingga rasio antara contoh positif dan negatif tidak didominasi oleh area tanah kosong. Dataset akhir terdiri atas 8.578 tile, yaitu 6.844 tile latih, 838 tile validasi, dan 896 tile uji.
+
+Penyimpanan koordinat lokal pada setiap \textit{tile} memungkinkan model mendeteksi objek pada skala asli. Satu citra asli direpresentasikan oleh puluhan tile, dan sebagian tile tidak memuat objek sama sekali. Komposisi ini meningkatkan keberagaman data latih tanpa menambah jumlah citra asli.
+
+\subsection{Pemetaan ulang kelas}
+
+Tiga kelas dikeluarkan dari dataset. Kelas Bed dihapus karena bentuknya berupa strip memanjang yang selalu terpotong oleh proses \textit{tiling} serta bukan merupakan target pengendalian gulma. Kelas Chenopodium album (23 kotak) dan Apera spica-venti (0 kotak) dihapus karena jumlah anotasinya terlalu kecil untuk dapat dipelajari secara efektif. Penghapusan kelas-kelas tersebut mengubah penomoran kelas pada berkas \textit{label}, sehingga dilakukan pemetaan ulang (remap) ke ID 0 sampai 8. Pembaruan daftar nama pada berkas \texttt{data.yaml} saja tidak mencukupi.
+
+Setelah pemetaan, ID 0 pada dataset baru merujuk pada Glycine max, bukan Bed. Perubahan dilakukan langsung pada isi berkas \textit{label}, bukan hanya pada daftar nama kelas. Tanpa langkah ini, model akan mempelajari nama kelas yang tidak sesuai dengan isi \textit{bounding box}-nya.
+
+\subsection{Konfigurasi pelatihan}
+
+Pelatihan memakai bobot \textit{pretrained} COCO dan mengikuti ketentuan tugas, optimizer Adam, learning rate awal 0,001, batch 16, dan checkpoint setiap 10 epoch. Total epoch 50, sesuai rentang 50--100 yang diminta.
+
+\begin{table}[!ht]
+\centering
+\caption{Konfigurasi pelatihan\label{tab:6}}
+{\footnotesize
+\adjustbox{max width=\textwidth}{%
+\begin{tabular}{@{}p{0.15\textwidth}p{0.35\textwidth}p{0.40\textwidth}@{}}
+\toprule
+\textbf{Parameter} & \textbf{Nilai} & \textbf{Keterangan} \\
+\midrule
+Model & yolo26n.pt & Varian nano, pretrained COCO \\
+Epoch & 50 & Ketentuan tugas 50 sampai 100 \\
+Batch size & 16 & Sesuai ketentuan \\
+Optimizer / lr0 & Adam / 0,001 & Sesuai ketentuan \\
+imgsz & 640 & Ukuran tile pada resolusi asli \\
+save\_period & 10 & Checkpoint epoch 10, 20, 30, 40, 50 \\
+Augmentasi & mosaic, mixup nonaktif, HSV, flip LR, erasing & Bawaan Ultralytics, mosaic dinonaktifkan pada 10 epoch terakhir \\
+\bottomrule
+\end{tabular}}
+}
+\end{table}
+
+Sebagai pembanding, satu eksperimen tambahan dijalankan dengan YOLO26s selama 100 epoch pada GPU RTX 3060. Eksperimen itu memakai pipeline data yang dibangun ulang dengan \textit{overlap} tile 30\%, sehingga \textit{split} ujinya berbeda. Konfigurasi lengkap dan hasilnya dibahas pada Bab 7.
+
+\subsection{Evaluasi}
+
+Evaluasi utama memakai model terbaik (best.pt) pada \textit{split} uji tile, mAP50, mAP50-95, precision, \textit{recall}, dan AP per kelas. Untuk mengukur kualitas lokalisasi secara langsung, dihitung pula rata-rata IoU antara setiap \textit{ground-truth bounding box} dan prediksi kelas yang sama dengan skor kepercayaan $\geq$ 0,25. Pencocokan memakai kotak terbaik per objek \textit{ground truth} dan ambang 0,5. Karena berkas ringkasan global tidak tersimpan di arsip hasil, nilai mAP keseluruhan pada laporan ini dihitung ulang dari metrik per kelas, baik secara \textit{macro} (rata-rata antarkelas) kelas) maupun \textit{weighted} berdasarkan jumlah instans.
+
+Karena evaluasi dilakukan per tile, satu objek di tepi tile dapat terpotong atau terhitung lebih dari sekali. Angka pada bab ini menggambarkan kemampuan model pada potongan citra, bukan pada satu foto utuh. Perbedaan ini perlu diingat saat membandingkan dengan hasil di lapangan.
+
+\subsection{Deteksi pada gambar penuh dan video}
+
+Model dilatih pada tile, sehingga citra uji 4000 $\times$ 2250 diproses dengan sliding window 640 piksel (overlap 20\%), lalu semua kotak digabung dan disaring dengan NMS per kelas. Enam citra dari \textit{split} uji dipilih untuk divisualisasikan. Untuk video, jendela 1280 $\times$ 720 digeser 12 piksel per frame di atas dua citra uji (mensimulasikan terbang drone) pada 25 fps, menghasilkan 454 frame atau sekitar 18 detik rekaman.
+
+Pendekatan ini dipakai karena model hanya mengenal tile 640. Bila citra penuh langsung diperkecil, objek menjadi terlalu kecil dan sulit dikenali. Dengan menggeser jendela, setiap bagian citra dilihat pada ukuran yang sama seperti saat latihan.
+
+\section{Hasil pelatihan}
+
+\subsection{Kurva loss}
+
+Gambar 5 memperlihatkan perkembangan loss pelatihan dan validasi selama 50 epoch. Loss pelatihan terus menurun secara konsisten, box loss turun dari 1,943 pada epoch 1 menjadi 1,576 pada epoch 50, sedangkan classification loss turun lebih tajam dari 3,248 menjadi 1,110. Penurunan terbesar terjadi pada 15 epoch pertama, lalu melandai setelah epoch 30. Pola ini lazim bagi model yang mulai konvergen.
+
+Loss validasi berbeda ceritanya. Box loss validasi mencapai titik terendah 1,685 pada epoch 19, kemudian perlahan naik hingga 1,898 pada epoch 50. Classification loss validasi menunjukkan pola serupa, turun sampai sekitar 1,42 pada epoch 34--40, lalu kembali naik. Jarak yang melebar antara loss latih dan validasi di paruh akhir pelatihan merupakan indikasi awal overfitting, meskipun masih tergolong ringan.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=0.85\textwidth]{laporan_assets/kurva_loss.png}
+\caption{Kurva box loss, classification loss, dan DFL loss untuk data latih dan validasi.\label{fig:5}}
+\end{figure}
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=0.85\textwidth]{laporan_assets/results.png}
+\caption{Ringkasan kurva bawaan Ultralytics: loss, precision, recall, dan mAP per epoch.\label{fig:6}}
+\end{figure}
+
+\subsection{Precision, recall, dan mAP selama pelatihan}
+
+Gambar 7 menunjukkan metrik validasi sepanjang pelatihan. Precision sempat menyentuh 0,599 pada epoch 11, \textit{recall} tertinggi 0,593 pada epoch 34, dan mAP50 memuncak 0,567 pada epoch 37 sebelum turun menjadi 0,477 pada epoch terakhir. mAP50-95 mencapai 0,275 pada epoch 39. Karena itulah Ultralytics menyimpan bobot terbaik berdasarkan mAP50-95, bukan epoch terakhir.
+
+Grafik ini sebaiknya dibaca sebagai tren, bukan satu angka. Kenaikan tajam pada awal menunjukkan model cepat mempelajari pola dasar. Perubahan kecil setelah epoch 30 menunjukkan model sudah mendekati batas kemampuannya pada data validasi.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=0.85\textwidth]{laporan_assets/kurva_pr.png}
+\caption{Precision, recall, dan mAP50/mAP50-95 pada data validasi per epoch.\label{fig:7}}
+\end{figure}
+
+\subsection{Ringkasan beberapa epoch}
+
+Tabel 7 memilih sepuluh epoch yang mewakili awal, tengah, dan akhir pelatihan. Tujuannya agar pembaca dapat melihat arah perubahan tanpa membaca 50 baris.
+
+\begin{table}[!ht]
+\centering
+\caption{Nilai loss dan metrik validasi pada epoch terpilih\label{tab:7}}
+{\scriptsize
+\adjustbox{max width=\textwidth}{%
+\begin{tabular}{@{}lcccccccc@{}}
+\toprule
+\textbf{Epoch} & \textbf{Box latih} & \textbf{Box val} & \textbf{Cls latih} & \textbf{Cls val} & \textbf{Presisi} & \textbf{Recall} & \textbf{mAP50} & \textbf{mAP50-95} \\
+\midrule
+1 & 1,943 & 1,825 & 3,248 & 2,712 & 0,344 & 0,266 & 0,204 & 0,079 \\
+5 & 1,771 & 1,745 & 1,953 & 1,866 & 0,364 & 0,508 & 0,427 & 0,203 \\
+10 & 1,733 & 1,688 & 1,790 & 1,666 & 0,473 & 0,526 & 0,503 & 0,245 \\
+20 & 1,695 & 1,744 & 1,611 & 1,514 & 0,559 & 0,518 & 0,546 & 0,258 \\
+30 & 1,663 & 1,768 & 1,458 & 1,439 & 0,567 & 0,536 & 0,554 & 0,259 \\
+37 & 1,642 & 1,809 & 1,386 & 1,377 & 0,570 & 0,543 & 0,567 & 0,271 \\
+39 & 1,633 & 1,795 & 1,358 & 1,389 & 0,576 & 0,541 & 0,564 & 0,275 \\
+40 & 1,628 & 1,845 & 1,357 & 1,389 & 0,555 & 0,529 & 0,551 & 0,270 \\
+45 & 1,602 & 1,861 & 1,151 & 1,404 & 0,565 & 0,518 & 0,520 & 0,236 \\
+50 & 1,576 & 1,898 & 1,110 & 1,476 & 0,503 & 0,549 & 0,477 & 0,211 \\
+\bottomrule
+\end{tabular}}
+}
+\tablefooter{Sumber: hasil\_tugas/training\_run/results.csv.}
+\end{table}
+
+Loss latih terus turun sampai epoch terakhir, tetapi loss validasi berhenti turun setelah sekitar epoch 30. Jarak yang melebar antara keduanya menunjukkan model mulai menghafal data latih. Karena itu, bobot terbaik diambil dari epoch 39, bukan epoch 50.
+
+\subsection{Waktu pelatihan dan checkpoint}
+
+Pelatihan 50 epoch selesai dalam 3.718 detik (sekitar 62 menit) atau rata-rata 74 detik per epoch pada GPU Kaggle dengan AMP aktif. Checkpoint disimpan setiap 10 epoch (epoch0, epoch10, epoch20, epoch30, epoch40) sesuai ketentuan tugas, ditambah last.pt dan best.pt. Bobot terbaik berukuran sekitar 5,5 MB, jauh lebih kecil daripada checkpoint periodik (26 MB) karena hanya menyimpan parameter model.
+
+Waktu 74 detik per epoch sudah termasuk proses validasi. Pada GPU yang lebih kecil, pelatihan bisa lebih lambat, tetapi urutan epoch tetap sama. Checkpoint periodik berguna untuk membandingkan epoch tanpa mengulang pelatihan dari awal.
+
+\section{Evaluasi pada data uji}
+
+\subsection{Metrik keseluruhan}
+
+Evaluasi dilakukan pada 896 tile uji yang berasal dari 25 citra \textit{split} uji, dengan total 7.704 objek \textit{ground truth}. Karena berkas ringkasan global tidak tersimpan, nilai metrik keseluruhan dihitung ulang dari metrik per kelas, yaitu rata-rata \textit{macro} (seluruh kelas berbobot sama) dan rata-rata \textit{weighted} berdasarkan jumlah instans. Kelas Abutilon theophrasti tidak memiliki objek pada data uji, sehingga tidak dimasukkan dalam perhitungan makro.
+
+\begin{table}[!ht]
+\centering
+\caption{Ringkasan performa pada data uji\label{tab:8}}
+{\small
+\adjustbox{max width=\textwidth}{%
+\begin{tabular}{@{}lcc@{}}
+\toprule
+\textbf{Metrik} & \textbf{Makro (8 kelas terukur)} & \textbf{Tertimbang instans} \\
+\midrule
+AP50 (mAP50) & 0,605 & 0,703 \\
+AP50-95 (mAP50-95) & 0,304 & 0,350 \\
+Presisi & 0,648 & 0,731 \\
+Recall & 0,571 & 0,642 \\
+\bottomrule
+\end{tabular}}
+}
+\end{table}
+
+Dihitung dari hasil\_tugas/metrik\_per\_kelas\_test.csv.
+
+Nilai mAP50 makro sebesar 0,605 pada skala 0--1 menunjukkan bahwa model berada sedikit di atas separuh jalan menuju deteksi sempurna. Angka makro 0,605 dan angka \textit{weighted} 0,703 tidak saling bertentangan, karena keduanya mengukur hal yang berbeda. Angka makro menganggap seluruh kelas sama penting, sedangkan angka \textit{weighted} mengikuti banyaknya objek. Karena kelas Glycine max (kedelai) memiliki jumlah objek yang besar, nilai tertimbang menjadi lebih tinggi.
+
+Selisih sekitar 0,10 pada AP50 menunjukkan bahwa kelas berpopulasi besar tampil jauh lebih baik dibandingkan kelas langka. Skor \textit{weighted} yang lebih tinggi bukan berarti model menguasai seluruh kelas. Untuk menilai kesiapan model di lapangan, kedua angka perlu dibaca bersama-sama.
+
+\subsection{Metrik per kelas}
+
+Tabel 9 memecah hasil keseluruhan menjadi delapan kelas. Kolom jumlah objek uji membantu menilai seberapa kuat angkanya. Kelas dengan 56 objek lebih mudah berubah nilainya daripada kelas dengan 2.379 objek.
+
+\begin{table}[!ht]
+\centering
+\caption{Presisi, recall, dan AP per kelas pada data uji\label{tab:9}}
+{\footnotesize
+\adjustbox{max width=\textwidth}{%
+\begin{tabular}{@{}p{0.24\textwidth}rrrrr@{}}
+\toprule
+\textbf{Kelas} & \textbf{Jumlah objek uji} & \textbf{Presisi} & \textbf{Recall} & \textbf{AP50} & \textbf{AP50-95} \\
+\midrule
+Glycine max & 2.379 & 0,889 & 0,942 & 0,959 & 0,544 \\
+Amaranthus retroflexus & 1.907 & 0,777 & 0,655 & 0,762 & 0,340 \\
+Convolvulus arvensis & 426 & 0,373 & 0,113 & 0,151 & 0,048 \\
+Setaria glauca & 538 & 0,553 & 0,613 & 0,583 & 0,257 \\
+Xanthium strumarium & 155 & 0,588 & 0,742 & 0,703 & 0,386 \\
+Cirsium arvense & 56 & 0,769 & 0,643 & 0,662 & 0,405 \\
+Echinochloa crusgalli & 1.434 & 0,710 & 0,375 & 0,532 & 0,226 \\
+Hibiscus trionum & 809 & 0,523 & 0,485 & 0,486 & 0,229 \\
+Abutilon theophrasti & 0 & tidak ada & tidak ada & tidak ada & tidak ada \\
+\bottomrule
+\end{tabular}}
+}
+\tablefooter{Sumber: metrik\_per\_kelas\_test.csv. Ambang kepercayaan 0,001 dan IoU NMS 0,7.}
+\end{table}
+
+Tiga pola menonjol. Glycine max hampir selalu dikenali dengan benar. Amaranthus retroflexus masih cukup baik pada AP50, tetapi \textit{recall}-nya rendah. Convolvulus arvensis paling sulit, dengan AP50 0,151 dan hanya 10,8\% objek yang tertangkap.
+
+\subsection{Kualitas lokalisasi (IoU)}
+
+Tabel 10 merangkum pencocokan \textit{ground-truth bounding box} dengan prediksi pada ambang IoU 0,5. Dari 7.704 objek \textit{ground truth}, 4.718 (61,2\%) berhasil tertangkap. Rata-rata IoU untuk objek yang tertangkap adalah 0,768. Ketika model menemukan objek, batas kotaknya cukup \textit{precision}. Dengan demikian, kelemahan utama model adalah kelengkapan (\textit{recall}), bukan ketepatan posisi kotak.
+
+IoU rata-rata 0,768 dapat dibayangkan sebagai dua kotak yang tumpang tindih sekitar tiga per empat luasnya. Ketika model menemukan objek, letak kotaknya dekat dengan anotasi. Masalah utama bukan kotak yang meleset jauh, melainkan objek yang tidak ditemukan sama sekali.
+
+\begin{table}[!ht]
+\centering
+\caption{Tingkat deteksi dan rata-rata IoU per kelas pada data uji\label{tab:10}}
+{\footnotesize
+\adjustbox{max width=\textwidth}{%
+\begin{tabular}{@{}p{0.24\textwidth}rrrr@{}}
+\toprule
+\textbf{Kelas} & \textbf{Objek acuan} & \textbf{Tertangkap} & \textbf{\% tertangkap} & \textbf{Rata-rata IoU} \\
+\midrule
+Glycine max & 2.379 & 2.238 & 94,1\% & 0,794 \\
+Amaranthus retroflexus & 1.907 & 1.151 & 60,4\% & 0,746 \\
+Convolvulus arvensis & 426 & 46 & 10,8\% & 0,679 \\
+Setaria glauca & 538 & 311 & 57,8\% & 0,729 \\
+Xanthium strumarium & 155 & 111 & 71,6\% & 0,766 \\
+Cirsium arvense & 56 & 31 & 55,4\% & 0,816 \\
+Echinochloa crusgalli & 1.434 & 463 & 32,3\% & 0,737 \\
+Hibiscus trionum & 809 & 367 & 45,4\% & 0,764 \\
+Abutilon theophrasti & 0 & 0 & tidak ada & tidak ada \\
+\bottomrule
+\end{tabular}}
+}
+\tablefooter{Sumber: iou\_per\_kelas\_test.csv. Kecocokan dihitung pada IoU $\geq$ 0,5.}
+\end{table}
+
+\subsection{Confusion matrix dan kurva presisi-recall}
+
+Confusion matrix pada Gambar 8 memperlihatkan dua pola utama. Pertama, kelas Glycine max hampir selalu dikenali dengan benar. Kedua, sejumlah besar objek gulma berakhir sebagai latar (kolom latar). Inilah bentuk visual dari \textit{recall} yang rendah pada kelas Convolvulus arvensis dan Echinochloa crusgalli. Kekeliruan antarkelas gulma juga muncul, misalnya sebagian Amaranthus retroflexus diprediksi sebagai Glycine max, yang dapat dipahami karena penampilan tajuk muda kedelai dan gulma berdaun lebar memang mirip pada citra atas.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=0.85\textwidth]{laporan_assets/cm_test.png}
+\caption{Confusion matrix pada data uji (nilai absolut).\label{fig:8}}
+\end{figure}
+
+Kurva \textit{precision-recall} (Gambar 9) dan kurva F1 (Gambar 10) menunjukkan pola yang sama, hanya kelas Glycine max yang memiliki kurva mendekati sudut kanan atas, sedangkan kelas gulma langka melandai lebih awal. Nilai F1 maksimum tercapai pada ambang kepercayaan rendah, yang berarti model cenderung ragu pada objek kecil.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=0.85\textwidth]{laporan_assets/boxpr.png}
+\caption{Kurva presisi-recall per kelas pada data uji.\label{fig:9}}
+\end{figure}
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=0.85\textwidth]{laporan_assets/boxf1.png}
+\caption{Kurva F1 terhadap ambang kepercayaan per kelas.\label{fig:10}}
+\end{figure}
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=0.85\textwidth]{laporan_assets/cm_val.png}
+\caption{Confusion matrix pada data validasi sebagai pembanding.\label{fig:11}}
+\end{figure}
+
+\subsection{Analisis performa}
+
+\begin{itemize}
+\raggedright
+\item Glycine max: AP50 0,959 dan 94,1\% objek tertangkap. Tanaman pokok tampil paling konsisten karena populasinya besar, ukurannya relatif seragam, dan bentuknya khas.
+\item Amaranthus retroflexus: AP50 0,762, tetapi hanya 60,4\% objek tertangkap pada IoU 0,5. Banyak objek kecil kemungkinan lolos karena ukuran median hanya 7,4 piksel pada imgsz 640.
+\item Convolvulus arvensis: AP50 0,151 dan 10,8\% tertangkap, performa terburuk. Jumlah objek uji hanya 426 dan penampilannya menjalar sehingga kotak acuan sering memanjang dan bertumpuk dengan tajuk kedelai.
+\item Echinochloa crusgalli: AP50 0,532 dengan recall 0,375. Sebagian besar objek kelas ini berasal dari dua tanggal, sehingga model kesulitan pada variasi warna dan iluminasi tanggal lainnya.
+\item Hibiscus trionum: AP50 0,486. Precision dan recall sama-sama di bawah 0,53, menandakan kelas ini sering tertukar dengan gulma berdaun lebar lain.
+\item Xanthium strumarium dan Cirsium arvense: AP50 0,703 dan 0,662. Meski jumlah objeknya kecil (155 dan 56), bentuk keduanya cukup khas sehingga AP relatif baik.
+\end{itemize}
+
+\section{Perbandingan YOLO26n dan YOLO26s}
+
+\subsection{Rancangan perbandingan}
+
+Eksperimen utama memakai YOLO26n selama 50 epoch. Sebagai pembanding, YOLO26s dilatih 100 epoch pada GPU RTX 3060 dengan bobot \textit{pretrained} COCO. Tabel 11 merangkum konfigurasi kedua eksperimen.
+
+\begin{table}[!ht]
+\centering
+\caption{Konfigurasi eksperimen YOLO26n dan YOLO26s\label{tab:11}}
+{\footnotesize
+\adjustbox{max width=\textwidth}{%
+\begin{tabular}{@{}p{0.20\textwidth}p{0.30\textwidth}p{0.30\textwidth}@{}}
+\toprule
+\textbf{Aspek} & \textbf{YOLO26n} & \textbf{YOLO26s} \\
+\midrule
+Model & yolo26n.pt & yolo26s.pt \\
+Parameter & 2,4 juta & 9,47 juta \\
+Kompleksitas & tidak tersedia & 20,5 GFLOPs \\
+Epoch & 50 & 100 \\
+Optimizer, learning rate & Adam, 0,001 & Adam, 0,001, learning rate kosinus \\
+Batch / imgsz & 16 / 640 & 16 / 640 \\
+Augmentasi & skala 0,5, flip vertikal 0, mosaic nonaktif 10 epoch terakhir & skala 0,6, flip vertikal 0,5, mosaic nonaktif 5 epoch terakhir \\
+Overlap tile & 20\% & 30\% \\
+Data uji & 896 tile (25 citra), 7.704 objek & 1.210 tile (31 citra), 9.044 objek \\
+Perangkat & GPU Kaggle T4/P100 & RTX 3060 12 GB \\
+Waktu latih & 3.718 s (74 s/epoch) & 17.569 s (176 s/epoch) \\
+Ukuran best.pt & 5,5 MB & 20,3 MB \\
+\bottomrule
+\end{tabular}}
+}
+\tablefooter{Sumber: hasil\_tugas/training\_run/args.yaml dan hasil\_tugas\_small/args.yaml.}
+\end{table}
+
+Keduanya tidak memakai pipeline data yang identik. Pada eksperimen YOLO26s, dataset dibangun ulang dari sumber yang sama dengan \textit{overlap} tile 30\% (eksperimen utama 20\%), proporsi \textit{tile} latar 20\% (eksperimen utama 10\%), dan skema split 4 citra berurutan dengan validasi serta uji masing-masing sekitar 14\%. Kelas Abutilon theophrasti juga dikeluarkan. \textit{Split} uji karena itu berbeda, 896 tile dengan 7.704 objek untuk YOLO26n, dan 1.210 tile dengan 9.044 objek untuk YOLO26s. Perbandingan pada Subbab 7.3 dan 7.4 bersifat indikatif, bukan uji terkontrol.
+
+\subsection{Dinamika pelatihan}
+
+Tabel 12 membandingkan hasil validasi terbaik dan biaya pelatihan. YOLO26s memerlukan 4,7 kali waktu total dan 2,4 kali waktu per epoch, tetapi mAP50 validasinya hanya 0,012 lebih tinggi dan mAP50-95 0,022 lebih tinggi. Selisih 0,012 sangat kecil, setara sekitar satu poin persen pada skala 0 sampai 100.
+
+\begin{table}[!ht]
+\centering
+\caption{Hasil validasi terbaik dan biaya pelatihan\label{tab:12}}
+{\small
+\adjustbox{max width=\textwidth}{%
+\begin{tabular}{@{}lcc@{}}
+\toprule
+\textbf{Ukuran} & \textbf{YOLO26n} & \textbf{YOLO26s} \\
+\midrule
+Epoch terbaik (mAP50-95) & 39 & 79 \\
+mAP50 validasi tertinggi & 0,567 (epoch 37) & 0,579 (epoch 83) \\
+mAP50-95 validasi tertinggi & 0,275 (epoch 39) & 0,297 (epoch 79) \\
+Box loss validasi terendah & 1,685 (epoch 19) & 1,604 (epoch 53) \\
+Waktu latih total & 3.718 s & 17.569 s \\
+\bottomrule
+\end{tabular}}
+}
+\tablefooter{Sumber: hasil\_tugas/training\_run/results.csv dan hasil\_tugas\_small/results.csv.}
+\end{table}
+
+Kurva pada Gambar 12 menunjukkan perbedaan kecepatan konvergensi. YOLO26n mencapai mAP50 0,546 pada epoch 20 dan berfluktuasi antara 0,45 dan 0,57 sesudahnya. YOLO26s naik lebih lambat. Nilainya baru kembali melewati 0,55 pada epoch 59 dan memuncak 0,579 pada epoch 83.
+
+Loss validasi memberi gambaran berbeda. Box loss YOLO26n turun sampai 1,685 pada epoch 19, lalu naik ke 1,898 pada epoch 50. Box loss YOLO26s terus turun hingga 1,604 pada epoch 53 dan bertahan sekitar 1,62 sampai 1,67 pada akhir pelatihan. Classification loss mengikuti pola serupa, 1,38 lalu 1,48 untuk YOLO26n, dan 1,24 sampai 1,32 untuk YOLO26s. Model yang lebih besar tidak menunjukkan overfitting pada data validasi. Model itu hanya memerlukan epoch lebih banyak untuk mencapai titik yang sama.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=0.85\textwidth]{laporan_assets/banding_kurva.png}
+\caption{Kurva box loss, mAP50, dan mAP50-95 pada data validasi untuk kedua model.\label{fig:12}}
+\end{figure}
+
+\subsection{Performa pada data uji}
+
+Tabel 13 membandingkan metrik uji. Pada \textit{split} ujinya masing-masing, YOLO26s tertinggal 0,100 pada mAP50 makro dan 0,068 pada mAP50-95 makro. Jarak itu menyempit bila dihitung tertimbang instans, 0,086 pada mAP50 dan 0,066 pada mAP50-95.
+
+\begin{table}[!ht]
+\centering
+\caption{Performa kedua model pada data uji masing-masing\label{tab:13}}
+{\small
+\adjustbox{max width=\textwidth}{%
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\textbf{Metrik} & \textbf{YOLO26n makro} & \textbf{YOLO26n tertimbang} & \textbf{YOLO26s makro} & \textbf{YOLO26s tertimbang} \\
+\midrule
+AP50 (mAP50) & 0,605 & 0,703 & 0,505 & 0,617 \\
+AP50-95 (mAP50-95) & 0,304 & 0,350 & 0,236 & 0,284 \\
+Presisi & 0,648 & 0,731 & 0,517 & 0,580 \\
+Recall & 0,571 & 0,642 & 0,540 & 0,649 \\
+\bottomrule
+\end{tabular}}
+}
+\tablefooter{Makro dihitung atas kelas yang memiliki objek pada data uji (8 kelas). Nilai tertimbang memakai jumlah instans sebagai bobot.}
+\end{table}
+
+Makro dihitung atas kelas yang memiliki objek pada data uji (8 kelas). Nilai YOLO26s berasal dari keluaran notebook soybean training versi small.ipynb.
+
+Penurunan kinerja YOLO26s terutama terlihat pada \textit{precision}. Nilai \textit{macro precision} turun dari 0,648 menjadi 0,517, sedangkan \textit{macro \textit{recall}} hanya turun dari 0,571 menjadi 0,540. Pada metrik \textit{weighted}, nilai \textit{recall} relatif stabil (0,649 berbanding 0,642). Pola ini mengindikasikan bahwa YOLO26s menghasilkan lebih banyak prediksi \textit{bounding box} yang keliru (\textit{false positive}), bukan kehilangan objek yang sebelumnya berhasil terdeteksi. Objek pada kelas dominan tetap terdeteksi, tetapi ketepatan lokalisasi \textit{bounding box}-nya menurun.
+
+Berdasarkan rata-rata antarkelas (\textit{macro average}), YOLO26n mendeteksi sekitar 57 dari 100 objek, sedangkan YOLO26s sekitar 54 dari 100. Dari seluruh \textit{bounding box} yang diprediksi, sekitar 65 dari 100 prediksi YOLO26n benar, sedangkan pada YOLO26s sekitar 52 dari 100. Kedua model sama-sama mengalami kesulitan dalam mendeteksi objek berukuran kecil, namun YOLO26s cenderung menghasilkan lebih banyak prediksi yang keliru.
+
+Tabel 14 dan Gambar 13 merinci hasil evaluasi per kelas. Dari delapan kelas yang terukur, hanya \textit{Convolvulus arvensis} yang mengalami peningkatan AP50 (0,325 berbanding 0,151). Tujuh kelas lainnya mengalami penurunan, dengan penurunan terbesar pada \textit{Amaranthus retroflexus} (0,476 berbanding 0,762), \textit{Hibiscus trionum} (0,268 berbanding 0,486), dan \textit{Glycine max} (0,876 berbanding 0,959).
+
+\begin{table}[!ht]
+\centering
+\caption{AP50 per kelas pada data uji kedua model\label{tab:14}}
+{\small
+\adjustbox{max width=\textwidth}{%
+\begin{tabular}{@{}lccc@{}}
+\toprule
+\textbf{Kelas} & \textbf{AP50 YOLO26n} & \textbf{AP50 YOLO26s} & \textbf{Selisih} \\
+\midrule
+Glycine max & 0,959 & 0,876 & -0,083 \\
+Amaranthus retroflexus & 0,762 & 0,476 & -0,286 \\
+Convolvulus arvensis & 0,151 & 0,325 & +0,174 \\
+Setaria glauca & 0,583 & 0,483 & -0,100 \\
+Xanthium strumarium & 0,703 & 0,576 & -0,127 \\
+Cirsium arvense & 0,662 & 0,589 & -0,073 \\
+Echinochloa crusgalli & 0,532 & 0,447 & -0,085 \\
+Hibiscus trionum & 0,486 & 0,268 & -0,218 \\
+\bottomrule
+\end{tabular}}
+}
+\tablefooter{Selisih = YOLO26s dikurangi YOLO26n. Abutilon theophrasti tidak diukur pada eksperimen YOLO26n.}
+\end{table}
+
+Selisih = YOLO26s - YOLO26n. Abutilon theophrasti tidak diukur pada eksperimen YOLO26s. Jumlah instans per kelas berbeda, sehingga selisih tidak sepenuhnya sebanding.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=0.85\textwidth]{laporan_assets/banding_kelas.png}
+\caption{Perbandingan AP50 per kelas antara YOLO26n dan YOLO26s.\label{fig:13}}
+\end{figure}
+
+Jumlah instans per kelas berbeda pada kedua split. Glycine max, misalnya, mencakup 40,3\% objek uji YOLO26s tetapi 30,9\% objek uji YOLO26n. Karena itu, selisih pada Tabel 14 tidak dapat dibaca sebagai perbandingan berpasangan.
+
+Gambar 14 menampilkan kurva pelatihan YOLO26s dan Gambar 15 confusion matrix ternormalisasi YOLO26s. Glycine max tetap menjadi kelas yang paling sering dikenali dengan benar. Hibiscus trionum dan Echinochloa crusgalli paling sering jatuh ke latar atau tertukar dengan kelas lain, sejalan dengan AP50 kedua kelas tersebut. Kedua gambar berasal dari data validasi, bukan data uji, karena evaluasi uji hanya menyimpan metrik per kelas.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=0.85\textwidth]{laporan_assets/small_results.png}
+\caption{Kurva loss dan metrik validasi YOLO26s selama 100 epoch.\label{fig:14}}
+\end{figure}
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=0.85\textwidth]{laporan_assets/small_cm_norm.png}
+\caption{Confusion matrix ternormalisasi YOLO26s pada data validasi.\label{fig:15}}
+\end{figure}
+
+\subsection{Mengapa model lebih besar tidak otomatis lebih baik}
+
+Data latih YOLO26s lebih sedikit, 150 citra berbanding 198 citra pada YOLO26n. Model dengan 9,47 juta parameter memiliki kapasitas hampir empat kali YOLO26n (2,4 juta), tetapi tambahan kapasitas itu tidak diimbangi jumlah contoh, terutama untuk kelas langka.
+
+Pipeline data kedua eksperimen juga berbeda. \textit{Overlap} 30\% membuat lebih banyak tile berbagi objek yang sama, sehingga duplikasi antartile dan kotak di perbatasan lebih sering muncul. Proporsi \textit{tile} latar 20\% menggeser keseimbangan contoh positif dan negatif. Kedua hal ini menurunkan \textit{precision} dan dapat menjelaskan sebagian jarak pada Tabel 13.
+
+Augmentasi YOLO26s lebih agresif, flip vertikal dengan probabilitas 0,5 dan augmentasi skala 0,6. Pada citra UAV dengan arah terbang dan sudut pandang yang konsisten, flip vertikal menghasilkan variasi yang tidak muncul di lapangan. Model belajar menghadapi distribusi yang lebih lebar daripada distribusi yang diuji.
+
+Perbedaan \textit{split} uji tetap menjadi penjelasan paling sederhana. Validasi YOLO26s (mAP50 0,579) justru sedikit lebih baik daripada YOLO26n (0,567), tetapi hasil ujinya lebih rendah. Selisih validasi ke uji mencapai 0,074 untuk YOLO26s, sedangkan YOLO26n mendapat uji yang lebih mudah (0,605 berbanding 0,567 pada validasi). Tanpa menjalankan kedua model pada \textit{split} yang sama, penyebab pasti perbedaan ini tidak dapat ditentukan.
+
+\subsection{Implikasi praktis}
+
+Untuk penerapan pada \textit{edge device}, YOLO26n lebih sesuai. Bobotnya 5,5 MB berbanding 20,3 MB, waktu latihnya hanya sekitar seperlima YOLO26s, dan pada eksperimen ini mAP50 pada data ujinya lebih tinggi. YOLO26s baru layak dipertimbangkan bila data kelas langka ditambah dan \textit{pipeline} data disamakan, karena satu-satunya perbaikan yang konsisten terlihat pada \textit{Convolvulus arvensis}, kelas tersulit pada eksperimen utama.
+
+Bobot yang lebih kecil juga mengurangi penggunaan memori dan waktu unggah. Pada \textit{edge device}, perbedaan 5,5 MB dan 20,3 MB terasa saat model harus disimpan bersama aplikasi lain. Keputusan akhir tetap bergantung pada target, bila kelas langka menjadi prioritas, menambah data lebih penting daripada mengganti ukuran model.
+
+\subsection{Perbandingan adil pada test set yang sama}
+
+Untuk menghilangkan pengaruh perbedaan \textit{split} uji, kedua model dijalankan kembali pada test set yang identik, 896 tile dari 25 citra \textit{split} uji, 8 kelas terukur, pipeline tiling dan split yang sama. Percobaan ini dijalankan melalui notebook perbandingan\_small\_colab.ipynb di Google Colab. Hasilnya memperlihatkan bahwa pada test set yang sama, YOLO26n dan YOLO26s hampir setara, dan jarak di antara keduanya jauh lebih kecil daripada yang ditunjukkan oleh eksperimen awal (Subbab 7.3).
+
+\begin{table}[!ht]
+\centering
+\caption{Performa kedua model pada test set yang sama (8 kelas terukur)\label{tab:15}}
+{\small
+\adjustbox{max width=\textwidth}{%
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\textbf{Metrik} & \textbf{YOLO26n makro} & \textbf{YOLO26n tertimbang} & \textbf{YOLO26s makro} & \textbf{YOLO26s tertimbang} \\
+\midrule
+AP50 (mAP50) & 0,517 & 0,612 & 0,505 & 0,589 \\
+AP50-95 (mAP50-95) & 0,267 & 0,313 & 0,266 & 0,312 \\
+Presisi & 0,686 & 0,769 & 0,675 & 0,759 \\
+Recall & 0,576 & 0,652 & 0,570 & 0,636 \\
+\bottomrule
+\end{tabular}}
+}
+\tablefooter{Sumber: hasil\_perbandingan/metrik\_nano\_test.csv dan metrik\_small\_test.csv.}
+\end{table}
+
+Pada test set yang sama, mAP50 makro hanya berbeda 0,012 (0,517 berbanding 0,505) dan mAP50-95 makro hampir identik (0,267 berbanding 0,266). Secara tertimbang instans, YOLO26n tetap unggul 0,023 pada mAP50 (0,612 berbanding 0,589) dan 0,001 pada mAP50-95. Selisih ini jauh lebih kecil daripada selisih pada eksperimen awal, yang mencapai 0,100 pada mAP50 makro. Temuan ini mengonfirmasi bahwa sebagian besar jarak pada Subbab 7.3 berasal dari perbedaan split dan pipeline data, bukan dari kapasitas model semata.
+
+\begin{table}[!ht]
+\centering
+\caption{AP50 per kelas pada test set yang sama\label{tab:16}}
+{\small
+\adjustbox{max width=\textwidth}{%
+\begin{tabular}{@{}lccc@{}}
+\toprule
+\textbf{Kelas} & \textbf{AP50 YOLO26n} & \textbf{AP50 YOLO26s} & \textbf{Selisih} \\
+\midrule
+Glycine max & 0,926 & 0,929 & +0,003 \\
+Amaranthus retroflexus & 0,606 & 0,469 & -0,136 \\
+Convolvulus arvensis & 0,068 & 0,150 & +0,082 \\
+Setaria glauca & 0,486 & 0,479 & -0,007 \\
+Xanthium strumarium & 0,606 & 0,619 & +0,013 \\
+Cirsium arvense & 0,618 & 0,534 & -0,084 \\
+Echinochloa crusgalli & 0,307 & 0,356 & +0,049 \\
+\bottomrule
+\end{tabular}}
+}
+\tablefooter{Selisih = YOLO26s dikurangi YOLO26n. Abutilon theophrasti tidak memiliki objek pada split uji ini.}
+\end{table}
+
+Selisih = YOLO26s - YOLO26n. Abutilon theophrasti tidak memiliki objek pada test set.
+
+Pada test set yang sama, YOLO26s menang tipis pada Glycine max (+0,003), Xanthium strumarium (+0,013), Convolvulus arvensis (+0,082), dan Echinochloa crusgalli (+0,049). YOLO26n unggul pada Amaranthus retroflexus (-0,136), Cirsium arvense (-0,084), dan Setaria glauca (-0,007). Pola ini menunjukkan bahwa kapasitas model yang lebih besar membantu kelas langka dan kecil (Convolvulus arvensis), tetapi tidak otomatis memperbaiki semua kelas.
+
+Gambar 16 menampilkan hasil tagging (deteksi) pada citra uji yang sama dengan kedua model. Kotak berwarna hijau menandai prediksi YOLO26n dan kotak oranye menandai prediksi YOLO26s. Perbedaan jumlah dan posisi kotak terlihat jelas, YOLO26s cenderung menghasilkan lebih banyak kotak pada kelas tertentu, sedangkan YOLO26n lebih hemat kotak.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=1.0\textwidth]{laporan_assets/tagging_fair.jpg}
+\caption{Hasil tagging pada citra uji yang sama: kiri asli, tengah YOLO26n, kanan YOLO26s.\label{fig:16}}
+\end{figure}
+
+Kedua model juga diuji pada video simulasi 1280 x 720 (25 fps). File hasil tersimpan sebagai deteksi\_video\_nano.mp4 dan deteksi\_video\_small.mp4 pada folder hasil\_perbandingan. Secara visual, YOLO26s menghasilkan lebih banyak kotak per frame, sejalan dengan \textit{precision} makro yang lebih rendah.
+
+\section{Deteksi pada gambar dan video}
+
+\subsection{Deteksi pada citra uji berukuran penuh}
+
+Model dilatih pada tile 640 $\times$ 640, sehingga citra uji 4000 $\times$ 2250 diproses dengan sliding window, 40 tile per citra dengan \textit{overlap} 20\%. Semua prediksi digabung, lalu disaring dengan NMS per kelas pada ambang IoU 0,5. Pendekatan ini menjaga ukuran objek tetap sama seperti saat pelatihan. Gambar 17 sampai 8.3 menampilkan tiga contoh hasil pada citra dari tanggal yang berbeda, masing-masing dengan kotak, nama kelas, dan skor kepercayaan.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=1.0\textwidth]{laporan_assets/det_soybean-1_DJI_0516_deteksi.jpg}
+\caption{Hasil deteksi pada citra soybean-1 (19 Mei 2021).\label{fig:17}}
+\end{figure}
+
+Pada citra 19 Mei, sebagian besar tajuk kedelai terdeteksi dengan skor tinggi. Kesalahan yang terlihat adalah kotak ganda pada sebagian tajuk besar serta beberapa gulma kecil yang tidak terdeteksi. Penggabungan lintas tile berjalan cukup baik, tidak ada kotak yang terpotong tepat di garis pertemuan tile.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=1.0\textwidth]{laporan_assets/det_soybean-2_DJI_0795_deteksi.jpg}
+\caption{Hasil deteksi pada citra soybean-2 (9 Juni 2021).\label{fig:18}}
+\end{figure}
+
+Citra 9 Juni memperlihatkan tantangan terbesar, kanopi sudah menutup rapat sehingga gulma rendah tertutup tajuk kedelai. Model masih menemukan sebagian Amaranthus retroflexus dan Setaria glauca, tetapi objek yang hanya memperlihatkan beberapa daun sering luput.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=1.0\textwidth]{laporan_assets/det_soybean-3_s3_DJI_1000_36_deteksi.jpg}
+\caption{Hasil deteksi pada citra soybean-3 (23 Juni 2021).\label{fig:19}}
+\end{figure}
+
+Pada citra 23 Juni, warna tanah dan tajuk lebih kontras sehingga deteksi gulma lebih banyak muncul. Namun kelas Echinochloa crusgalli dan Hibiscus trionum masih sering tertukar, sejalan dengan nilai confusion matrix pada Subbab 6.4.
+
+\subsection{Deteksi pada video}
+
+Video uji dibuat dengan menggeser jendela 1280 $\times$ 720 sebesar 12 piksel per frame di atas dua citra uji, meniru pergerakan kamera drone. Setiap frame diproses dengan sliding window dan NMS, lalu digambar ulang. Hasilnya 454 frame pada 25 fps atau sekitar 18 detik, tersimpan sebagai deteksi\_video.mp4. Gambar 20 dan 8.5 adalah dua cuplikan dari video tersebut.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=1.0\textwidth]{laporan_assets/video_frame_1.png}
+\caption{Cuplikan video deteksi pada detik ke-3.\label{fig:20}}
+\end{figure}
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=1.0\textwidth]{laporan_assets/video_frame_2.png}
+\caption{Cuplikan video deteksi pada detik ke-12.\label{fig:21}}
+\end{figure}
+
+Secara visual, kotak deteksi mengikuti objek secara stabil dari frame ke frame karena posisi jendela bergeser halus. Video ini merupakan simulasi dari citra diam, bukan rekaman terbang sungguhan. Variasi blur gerak, perubahan sudut pandang, dan getaran drone belum terwakili. Kinerja pada video asli diperkirakan lebih rendah, terutama untuk objek kecil yang bergerak cepat relatif terhadap kamera.
+
+\section{Pembahasan dan kendala}
+
+\subsection{Ketidakseimbangan kelas}
+
+Rasio antara kelas terbanyak (Glycine max, 10.859 kotak) dan kelas tersedikit yang dipakai (Cirsium arvense, 303 kotak) mencapai 36:1. Ketidakseimbangan ini tampak langsung pada hasil, AP50 Glycine max 0,959 berbanding 0,662 untuk Cirsium arvense dan 0,151 untuk Convolvulus arvensis. Kelas langka lebih jarang muncul saat pelatihan dan juga kalah pada proses pemilihan sampel positif di dalam tile.
+
+Rasio 36:1 berarti setiap kali model melihat 36 kotak kedelai, hanya ada sekitar satu kotak Cirsium arvense. Model karena itu lebih sering belajar bentuk dan warna kedelai. Kelas langka juga lebih jarang muncul sebagai contoh latih.
+
+\subsection{Objek kecil}
+
+Median sisi kotak hanya 12,7 piksel pada imgsz 640. STAL pada YOLO26 memang dirancang menjaga objek kecil tetap mendapat label positif, dan tiling sudah menaikkan ukuran objek secara efektif, tetapi batas fisik tetap ada. Objek berukuran 7--10 piksel hanya menyediakan puluhan piksel informasi. Kelas dengan median terkecil (Amaranthus retroflexus 7,4 piksel) memang menunjukkan \textit{recall} rendah meski AP50-nya masih memadai.
+
+Sebagai gambaran, objek berukuran 8 piksel hanya selebar sekitar sepersepuluh objek berukuran 80 piksel. Informasi bentuk yang tersedia sangat sedikit. Tiling membantu karena objek tidak lagi diperkecil, tetapi tiling tidak menambah ketajaman yang tidak terekam kamera.
+
+\subsection{Dominasi kelas tanaman pokok}
+
+Karena kedelai mendominasi baik dari sisi jumlah maupun ukuran, model belajar bahwa tajuk hijau besar umumnya adalah Glycine max. Akibatnya sebagian gulma berdaun lebar diprediksi sebagai kedelai. Strategi yang dapat dicoba, oversampling tile yang memuat kelas langka, copy-paste augmentation untuk gulma, atau class-balanced loss.
+
+Pola ini terlihat pada confusion matrix. Perbaikan paling langsung adalah menambah contoh kelas langka. Hasil YOLO26s pada Bab 7 sejalan dengan dugaan ini, meskipun perbedaan pipeline data ikut berpengaruh.
+
+\subsection{Indikasi overfitting}
+
+Overfitting terjadi ketika model makin baik pada data latih tetapi tidak lagi membaik pada data baru. Loss validasi mulai naik setelah sekitar epoch 20, sementara loss latihan terus turun. mAP50 pun menurun dari 0,567 (epoch 37) ke 0,477 (epoch 50), sehingga kondisinya termasuk overfitting ringan sampai sedang. Perbaikan yang dapat dicoba, penghentian lebih awal (early stopping) pada epoch 35--40, penambahan augmentasi (mixup, rotasi kecil, perubahan kecerahan), atau pelatihan dengan model yang lebih kecil dari sisi kapasitas bila data latih tidak ditambah.
+
+Model masih berguna karena bobot terbaik disimpan sebelum penurunan terjadi. Dengan penghentian lebih awal, epoch 35 sampai 40 sudah cukup untuk mencapai hasil terbaik. Pelatihan yang lebih panjang hanya menambah waktu tanpa memperbaiki mAP.
+
+\subsection{Variasi antartanggal}
+
+Komposisi kelas dan warna citra berubah antartanggal. Model yang dilatih dengan split blok per tanggal memang lebih ketat, tetapi juga berarti model harus menghadapi domain yang bergeser. Sebagian kesalahan pada kelas Echinochloa crusgalli dan Hibiscus trionum berasal dari kondisi ini. Normalisasi warna (misalnya penyesuaian kecerahan per tanggal) atau augmentasi warna yang lebih agresif dapat membantu.
+
+Karena itu, perbandingan antartanggal sebaiknya dilakukan per kelas. Kelas yang muncul di semua tanggal memberi gambaran lebih stabil. Kelas yang hanya muncul di satu tanggal lebih sulit dinilai karena model tidak punya banyak contoh pembanding.
+
+\subsection{Kendala teknis}
+
+\begin{itemize}
+\raggedright
+\item Data berukuran besar (sekitar 5 GB), sehingga pemrosesan thumbnail dan tiling memakan waktu. Pelatihan harus dijalankan di GPU dengan penyimpanan cukup.
+\item Sebagian citra tidak memiliki berkas label sehingga tidak dapat dipakai. Kondisi ini mengurangi jumlah data dan membuat sebaran antartanggal tidak seimbang.
+\item Evaluasi pada tingkat tile tidak identik dengan evaluasi pada citra penuh. Objek yang terpotong tepi tile dapat menurunkan recall secara artifisial, sedangkan penggabungan NMS lintas tile dapat menimbulkan duplikasi bila ambang terlalu longgar.
+\item Kelas Abutilon theophrasti tidak memiliki objek pada split uji sehingga performanya tidak dapat diukur, meskipun 180 objek tersedia di data latih.
+\end{itemize}
+
+\section{Kesimpulan dan saran}
+
+\subsection{Kesimpulan}
+
+\begin{itemize}
+\raggedright
+\item YOLO26n berhasil diterapkan pada dataset citra UAV kedelai dengan pendekatan \textit{tiling} 640 $\times$ 640, menghasilkan 8.578 \textit{tile} dari 248 citra berlabel.
+\item Pada data uji, YOLO26n mencapai mAP50 \textit{macro} 0,605 dan \textit{weighted} 0,703, serta mAP50-95 \textit{macro} 0,304 dan \textit{weighted} 0,350.
+\item Kelas \textit{Glycine max} terdeteksi sangat baik (AP50 0,959, \textit{recall} 0,942), sedangkan gulma berukuran kecil dan mirip tanaman pokok masih menjadi kelemahan utama, terutama \textit{Convolvulus arvensis} (AP50 0,151).
+\item Kualitas lokalisasi tergolong baik dengan rata-rata IoU objek yang tertangkap sebesar 0,768, sehingga masalah utama adalah kelengkapan deteksi, bukan ketepatan posisi \textit{bounding box}.
+\item Deteksi pada citra penuh dan video simulasi menunjukkan bahwa \textit{pipeline sliding window} dan NMS berjalan stabil.
+\item Model pembanding YOLO26s tidak menunjukkan perbaikan pada \textit{split} ujinya (mAP50 \textit{macro} 0,505 dan mAP50-95 0,236, lebih rendah daripada YOLO26n dengan 0,605 dan 0,304) dengan waktu latih 4,7 kali lebih lama. Pada data validasi, kinerja keduanya hampir setara. Perbedaan \textit{pipeline} data membuat perbandingan ini bersifat indikatif.
+\item Pada \textit{test set} yang sama (896 \textit{tile}, 8 kelas), YOLO26n mencapai mAP50 \textit{macro} 0,517 dan YOLO26s 0,505, sedangkan mAP50-95 \textit{macro} hampir identik (0,267 berbanding 0,266). YOLO26s unggul pada \textit{Convolvulus arvensis}, tetapi lebih rendah pada \textit{Amaranthus retroflexus} dan \textit{Cirsium arvense}.
+\end{itemize}
+
+\subsection{Saran}
+
+\begin{itemize}
+\raggedright
+\item Tambahkan data kelas langka (Convolvulus arvensis, Cirsium arvense) atau lakukan oversampling tile yang memuat kelas tersebut.
+\item Gunakan penghentian lebih awal (early stopping) di sekitar epoch 35--40 untuk menghindari penurunan mAP pada akhir pelatihan.
+\item Jalankan YOLO26n dan YOLO26s pada split serta pipeline tiling yang sama, lalu ulangi dengan imgsz 800 atau 1024, agar pengaruh kapasitas model dan resolusi dapat dipisahkan dari perbedaan data.
+\item Evaluasi pada citra penuh dengan anotasi asli (bukan tile) agar angka recall lebih mewakili kondisi lapangan.
+\item Uji pada rekaman video drone sesungguhnya untuk mengukur dampak blur gerak dan getaran.
+\end{itemize}
+
+\reftitle{Daftar Pustaka}
+\begin{thebibliography}{999}
+\raggedright
+
+\bibitem{ref1} Jocher, G., \& Qiu, J. (2026a). Ultralytics YOLO26 [Dokumentasi]. Ultralytics. https://docs.ultralytics.com/models/yolo26
+\bibitem{ref2} Ultralytics. (2026b). YOLO26 vs YOLOv8 comparison. https://docs.ultralytics.com/compare/yolo26-vs-yolov8
+\bibitem{ref3} Ultralytics. (2026c). YOLO26 vs YOLO11 comparison. https://docs.ultralytics.com/compare/yolo26-vs-yolo11
+\bibitem{ref4} Ultralytics. (2026d). YOLO architecture explained. https://docs.ultralytics.com/guides/yolo-architecture
+\bibitem{ref5} Ultralytics. (2026e). Ultralytics YOLO26: Unified real-time end-to-end vision models. arXiv:2606.03748. https://arxiv.org/abs/2606.03748
+\bibitem{ref6} Dataset Soybean 2021 Almalybak (citra UAV, anotasi kotak berformat YOLO) dipakai sesuai berkas yang disediakan untuk tugas ini. https://drive.google.com/drive/folders/1ObZjrP5eW3zO0bZLeIrNd347nKUlgowU
+\end{thebibliography}
+
+\appendix
+\setcounter{section}{0}
+\section{Konfigurasi Dataset (data.yaml)}
+
+\begin{flushleft}\ttfamily\small
+\noindent{}path: /kaggle/working/yolo\_ds\\
+\noindent{}train: images/train\\
+\noindent{}val: images/val\\
+\noindent{}test: images/test\\
+\noindent{}names:\\
+\noindent{}\hspace*{1.2em}0: Glycine max\\
+\noindent{}\hspace*{1.2em}1: Amaranthus retroflexus\\
+\noindent{}\hspace*{1.2em}2: Convolvulus arvensis\\
+\noindent{}\hspace*{1.2em}3: Setaria glauca\\
+\noindent{}\hspace*{1.2em}4: Xanthium strumarium\\
+\noindent{}\hspace*{1.2em}5: Cirsium arvense\\
+\noindent{}\hspace*{1.2em}6: Echinochloa crusgalli\\
+\noindent{}\hspace*{1.2em}7: Hibiscus trionum\\
+\noindent{}\hspace*{1.2em}8: Abutilon theophrasti\\
+\end{flushleft}
+
+\section{Daftar Berkas Hasil}
+
+\begin{itemize}
+\raggedright
+\item split\_gambar.csv, tiles.csv: daftar citra per split dan daftar tile.
+\item training\_run/results.csv, results.png, args.yaml: riwayat pelatihan dan konfigurasi.
+\item training\_run/weights/\{best,last,epoch10..epoch40\}.pt: checkpoint model.
+\item hasil\_tugas\_small/\{results.csv,args.yaml,metrik\_per\_kelas\_test.csv\}: keluaran eksperimen pembanding YOLO26s.
+\item metrik\_per\_kelas\_test.csv, iou\_per\_kelas\_test.csv: metrik evaluasi.
+\item confusion\_matrix\_test.png, kurva\_precision\_recall\_map.png, kurva\_loss\_train\_val.png: gambar laporan.
+\item deteksi\_gambar/*.jpg: enam citra uji hasil deteksi.
+\item deteksi\_video.mp4: video simulasi deteksi 1280 $\times$ 720, 25 fps, 18 detik.
+\item hasil\_perbandingan/metrik\_nano\_test.csv, metrik\_small\_test.csv: metrik uji kedua model pada test set yang sama.
+\item hasil\_perbandingan/tagging\_*.jpg: hasil tagging citra uji dengan kedua model.
+\item hasil\_perbandingan/deteksi\_video\_nano.mp4, deteksi\_video\_small.mp4: video simulasi kedua model.
+\item eda\_output/*.csv dan *.png: keluaran eksplorasi data.
+\end{itemize}
+
+\section{Cara Menjalankan Ulang}
+
+Eksplorasi data, buka eda\_soybean\_almalybak.ipynb, sesuaikan DATA\_ROOT pada sel konfigurasi, lalu jalankan seluruh sel. Pelatihan, buka train\_yolo26\_soybean.ipynb di Kaggle dengan GPU dan internet aktif, jalankan seluruh sel. Untuk uji cepat, set EPOCHS = 1 dan FRACTION = 0.1 terlebih dahulu. Semua keluaran ditulis ke folder hasil\_tugas di direktori kerja. Eksperimen pembanding dijalankan dari soybean training versi small.ipynb dengan pengaturan DATA\_ROOT, TILE, dan EPOCHS pada sel konfigurasi. Perbandingan adil pada test set yang sama dijalankan dari perbandingan\_small\_colab.ipynb di Google Colab.
+
+\end{document}
